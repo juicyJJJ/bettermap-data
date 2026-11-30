@@ -1,0 +1,50 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<osm version="0.6" generator="hand">
+  <node id="1" lat="33.9000" lon="-117.9000"/>
+  <node id="2" lat="33.9010" lon="-117.9000"/>
+  <node id="3" lat="33.9020" lon="-117.9000"/>
+  <node id="4" lat="33.9030" lon="-117.9000"/>
+  <node id="5" lat="33.9100" lon="-117.8900"/>
+  <node id="6" lat="33.9100" lon="-117.8890"/>
+  <node id="7" lat="33.9500" lon="-117.9900"/>
+  <node id="8" lat="33.9500" lon="-118.0100"/>
+  <node id="9" lat="33.9200" lon="-117.9100">
+    <tag k="highway" v="stop"/>
+  </node>
+  <node id="10" lat="33.9210" lon="-117.9110"/>
+  <node id="11" lat="33.9300" lon="-117.9200">
+    <tag k="amenity" v="cafe"/>
+    <tag k="name" v="Corner Cafe"/>
+  </node>
+  <node id="12" lat="33.9400" lon="-117.9300">
+    <tag k="highway" v="speed_camera"/>
+    <tag k="enforcement" v="maxspeed"/>
+  </node>
+  <way id="100">
+    <nd ref="1"/><nd ref="2"/><nd ref="3"/><nd ref="4"/>
+    <tag k="highway" v="residential"/>
+    <tag k="name" v="Bellflower Boulevard"/>
+    <tag k="maxspeed" v="25 mph"/>
+    <tag k="surface" v="asphalt"/>
+  </way>
+  <way id="101">
+    <nd ref="5"/><nd ref="6"/>
+    <tag k="highway" v="footway"/>
+    <tag k="name" v="Footpath Lane"/>
+  </way>
+  <way id="102">
+    <nd ref="7"/><nd ref="8"/>
+    <tag k="highway" v="tertiary"/>
+    <tag k="name" v="Borderline Road"/>
+  </way>
+  <way id="103">
+    <nd ref="3"/><nd ref="5"/>
+    <tag k="highway" v="service"/>
+    <tag k="service" v="parking_aisle"/>
+  </way>
+  <relation id="200">
+    <member type="node" ref="12" role="device"/>
+    <tag k="type" v="enforcement"/>
+    <tag k="enforcement" v="maxspeed"/>
+  </relation>
+</osm>
