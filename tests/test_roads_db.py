@@ -70,3 +70,70 @@ def test_names_fts(built):
     # one street row per (name, cell)
     assert q(built["32_-120"], "SELECT COUNT(*) FROM names WHERE name='Borderline Road'") == [(1,)]
     assert q(built["32_-118"], "SELECT COUNT(*) FROM names WHERE name='Borderline Road'") == [(1,)]
+
+
+def _way(db, way_id):
+    row = q(db, "SELECT tags, clat, clon FROM ways WHERE id=?", way_id)
+    return (json.loads(row[0][0]), row[0][1], row[0][2]) if row else None
+
+
+def test_rest_area_and_services_ways_kept_with_center(built):
+    db = built["32_-118"]
+    tags, clat, clon = _way(db, 104)
+    assert tags == {"highway": "rest_area", "name": "Valley View Rest Area"}   # no surface
+    assert (round(clat, 4), round(clon, 4)) == (33.961, -117.959)
+    tags, clat, clon = _way(db, 106)
+    assert tags == {"highway": "services"}
+    assert (round(clat, 4), round(clon, 4)) == (33.981, -117.979)
+    assert q(db, "SELECT id FROM ways_rtree WHERE id=104") == [(104,)]
+
+
+def test_parking_way_keeps_place_tags_and_center(built):
+    tags, clat, clon = _way(built["32_-118"], 105)
+    assert tags == {"amenity": "parking", "name": "Civic Lot", "access": "public", "fee": "no", "capacity": "40"}
+    assert (round(clat, 4), round(clon, 4)) == (33.971, -117.969)
+    # a named parking way is also searchable as a place
+    assert q(built["32_-118"], "SELECT kind, category FROM names WHERE names MATCH 'civic'") == [("place", "amenity=parking")]
+
+
+def test_turn_lanes_way_kept_with_turn_tags_only(built):
+    tags, _, _ = _way(built["32_-118"], 107)
+    assert tags == {"highway": "track", "turn:lanes:forward": "left|through"}
+
+
+def test_node_kinds_kept(built):
+    db = built["32_-118"]
+    kept = {r[0] for r in q(db, "SELECT id FROM nodes")}
+    # signals, level crossing, crossing, parking, rest area, enforcement tag, stop, speed camera
+    assert {13, 14, 15, 16, 17, 18, 9, 12} <= kept
+    assert not kept & {19, 11}
+    assert json.loads(q(db, "SELECT tags FROM nodes WHERE id=14")[0][0]) == {"railway": "level_crossing"}
+    parking = json.loads(q(db, "SELECT tags FROM nodes WHERE id=16")[0][0])
+    assert parking["amenity"] == "parking" and parking["access"] == "customers"
+    assert q(db, "SELECT lat, lon FROM nodes WHERE id=13") == [(33.95, -117.95)]
+
+
+def test_enforcement_relation_with_way_member(built):
+    db = built["32_-118"]
+    tags, members = q(db, "SELECT tags, members FROM relations WHERE id=201")[0]
+    assert json.loads(tags) == {"type": "enforcement", "enforcement": "maxspeed"}
+    assert json.loads(members) == [
+        {"type": "way", "ref": 100, "role": "from"},
+        {"type": "node", "ref": 9, "role": "device"},
+    ]
+    # bbox spans way 100 (33.9-33.903, -117.9) and node 9 (33.92, -117.91)
+    box = q(db, "SELECT minlat, maxlat, minlon, maxlon FROM relation_bbox WHERE id=201")[0]
+    assert [round(v, 4) for v in box] == [33.9, 33.92, -117.91, -117.9]
+    # way-only member relation; non-enforcement relation ignored
+    assert q(db, "SELECT COUNT(*) FROM relations WHERE id=202") == [(1,)]
+    assert q(db, "SELECT COUNT(*) FROM relations WHERE id=203") == [(0,)]
+    # relation 202's way (102) straddles two cells, so the relation is stored in both
+    assert q(built["32_-120"], "SELECT COUNT(*) FROM relations WHERE id=202") == [(1,)]
+
+
+def test_named_poi_way_indexed_as_place(built):
+    db = built["32_-118"]
+    kind, category, lat, lon = q(db, "SELECT kind, category, lat, lon FROM names WHERE names MATCH 'sycamore'")[0]
+    assert (kind, category) == ("place", "leisure=park")
+    assert (round(lat, 4), round(lon, 4)) == (33.996, -117.879)
+    assert q(db, "SELECT COUNT(*) FROM ways WHERE id=108") == [(0,)]   # indexed, not stored as a road

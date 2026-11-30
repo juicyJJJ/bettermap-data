@@ -20,6 +20,44 @@
     <tag k="highway" v="speed_camera"/>
     <tag k="enforcement" v="maxspeed"/>
   </node>
+  <node id="13" lat="33.9500" lon="-117.9500">
+    <tag k="highway" v="traffic_signals"/>
+  </node>
+  <node id="14" lat="33.9510" lon="-117.9510">
+    <tag k="railway" v="level_crossing"/>
+  </node>
+  <node id="15" lat="33.9520" lon="-117.9520">
+    <tag k="railway" v="crossing"/>
+  </node>
+  <node id="16" lat="33.9530" lon="-117.9530">
+    <tag k="amenity" v="parking"/>
+    <tag k="access" v="customers"/>
+    <tag k="surface" v="asphalt"/>
+  </node>
+  <node id="17" lat="33.9540" lon="-117.9540">
+    <tag k="highway" v="rest_area"/>
+  </node>
+  <node id="18" lat="33.9550" lon="-117.9550">
+    <tag k="enforcement" v="traffic_signals"/>
+  </node>
+  <node id="19" lat="33.9600" lon="-117.9600"/>
+  <node id="20" lat="33.9600" lon="-117.9580"/>
+  <node id="21" lat="33.9620" lon="-117.9580"/>
+  <node id="22" lat="33.9620" lon="-117.9600"/>
+  <node id="23" lat="33.9700" lon="-117.9700"/>
+  <node id="24" lat="33.9700" lon="-117.9680"/>
+  <node id="25" lat="33.9720" lon="-117.9680"/>
+  <node id="26" lat="33.9720" lon="-117.9700"/>
+  <node id="27" lat="33.9800" lon="-117.9800"/>
+  <node id="28" lat="33.9800" lon="-117.9780"/>
+  <node id="29" lat="33.9820" lon="-117.9780"/>
+  <node id="30" lat="33.9820" lon="-117.9800"/>
+  <node id="31" lat="33.9900" lon="-117.9000"/>
+  <node id="32" lat="33.9900" lon="-117.8950"/>
+  <node id="33" lat="33.9950" lon="-117.8800"/>
+  <node id="34" lat="33.9950" lon="-117.8780"/>
+  <node id="35" lat="33.9970" lon="-117.8780"/>
+  <node id="36" lat="33.9970" lon="-117.8800"/>
   <way id="100">
     <nd ref="1"/><nd ref="2"/><nd ref="3"/><nd ref="4"/>
     <tag k="highway" v="residential"/>
@@ -42,9 +80,54 @@
     <tag k="highway" v="service"/>
     <tag k="service" v="parking_aisle"/>
   </way>
+  <way id="104">
+    <nd ref="19"/><nd ref="20"/><nd ref="21"/><nd ref="22"/><nd ref="19"/>
+    <tag k="highway" v="rest_area"/>
+    <tag k="name" v="Valley View Rest Area"/>
+    <tag k="surface" v="paved"/>
+  </way>
+  <way id="105">
+    <nd ref="23"/><nd ref="24"/><nd ref="25"/><nd ref="26"/><nd ref="23"/>
+    <tag k="amenity" v="parking"/>
+    <tag k="name" v="Civic Lot"/>
+    <tag k="access" v="public"/>
+    <tag k="fee" v="no"/>
+    <tag k="capacity" v="40"/>
+    <tag k="surface" v="asphalt"/>
+  </way>
+  <way id="106">
+    <nd ref="27"/><nd ref="28"/><nd ref="29"/><nd ref="30"/><nd ref="27"/>
+    <tag k="highway" v="services"/>
+  </way>
+  <way id="107">
+    <nd ref="31"/><nd ref="32"/>
+    <tag k="highway" v="track"/>
+    <tag k="turn:lanes:forward" v="left|through"/>
+    <tag k="turn:lanes:both_ways" v="none"/>
+    <tag k="surface" v="gravel"/>
+  </way>
+  <way id="108">
+    <nd ref="33"/><nd ref="34"/><nd ref="35"/><nd ref="36"/><nd ref="33"/>
+    <tag k="leisure" v="park"/>
+    <tag k="name" v="Sycamore Park"/>
+  </way>
   <relation id="200">
     <member type="node" ref="12" role="device"/>
     <tag k="type" v="enforcement"/>
     <tag k="enforcement" v="maxspeed"/>
+  </relation>
+  <relation id="201">
+    <member type="way" ref="100" role="from"/>
+    <member type="node" ref="9" role="device"/>
+    <tag k="type" v="enforcement"/>
+    <tag k="enforcement" v="maxspeed"/>
+  </relation>
+  <relation id="202">
+    <member type="way" ref="102" role="from"/>
+    <tag k="type" v="enforcement"/>
+  </relation>
+  <relation id="203">
+    <member type="node" ref="9" role="device"/>
+    <tag k="type" v="route"/>
   </relation>
 </osm>
