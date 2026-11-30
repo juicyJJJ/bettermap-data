@@ -1,0 +1,55 @@
+name: build-data
+on:
+  schedule:
+    - cron: '17 9 3 * *'
+  workflow_dispatch:
+    inputs:
+      region:
+        description: Geofabrik region under north-america/us
+        default: california
+        required: true
+permissions:
+  contents: write
+concurrency:
+  group: build-data
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      REGION: ${{ inputs.region || 'california' }}
+    steps:
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          df -h /
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q osmium-tool pigz zip jq
+          pip install osmium
+          docker pull ghcr.io/valhalla/valhalla:3.9.2
+      - name: Build
+        run: pipeline/build.sh "$REGION" "$RUNNER_TEMP/work"
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="offline-data-$(date -u +%Y-%m)"
+          OUT="$RUNNER_TEMP/work/out"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "$TAG" \
+              --notes "Offline data for $REGION built $(date -u +%Y-%m-%d). Map data © OpenStreetMap contributors, ODbL."
+          fi
+          gh release upload "$TAG" "$OUT"/* --clobber
+          gh release view "$TAG" --json assets --jq '.assets | length'
