@@ -39,7 +39,8 @@ rm -rf assets && mkdir -p assets/glyphs fonts
 curl -fsSL --retry 5 -o fonts/noto-sans.zip "$FONTS_URL"
 for font in "Noto Sans Regular" "Noto Sans Bold" "Noto Sans Italic"; do
   mkdir -p "assets/glyphs/$font"
-  for range in 0-255 256-511 8192-8447; do
+  # Latin, Latin Extended A/B, Latin Extended Additional (e.g. Vietnamese) and punctuation.
+  for range in 0-255 256-511 7680-7935 8192-8447; do
     unzip -q -j -o fonts/noto-sans.zip "$font/$range.pbf" -d "assets/glyphs/$font"
   done
 done
