@@ -31,13 +31,24 @@ jobs:
       - name: Newest planet file
         id: planet
         run: |
-          base=https://ftp.osuosl.org/pub/openstreetmap/pbf
-          name=$(curl -fsSL "$base/" | grep -o 'planet-[0-9]\{6\}\.osm\.pbf' | sort -u | tail -1)
-          [ -n "$name" ] || { echo "::error::no planet file listed at $base"; exit 1; }
+          # planet-latest.osm.pbf.md5 names the dated file, e.g. "<md5>  planet-261123.osm.pbf".
+          for base in https://ftp.osuosl.org/pub/openstreetmap/pbf https://planet.openstreetmap.org/pbf; do
+            name=$(curl -fsSL "$base/planet-latest.osm.pbf.md5" | awk '{print $2}') && [ -n "$name" ] && break
+          done
+          [[ "$name" =~ ^planet-[0-9]{6}\.osm\.pbf$ ]] || { echo "::error::could not find the planet file name ($name)"; exit 1; }
           d=${name#planet-}; d=20${d:0:2}-${d:2:2}-${d:4:2}
-          echo "url=$base/$name" >> "$GITHUB_OUTPUT"
+          # Every job must read the same file: the dated one, from the fastest source that has it.
+          url=""
+          for u in "https://ftp.osuosl.org/pub/openstreetmap/pbf/$name" \
+                   "https://osm-planet-us-west-2.s3.amazonaws.com/planet/pbf/${d:0:4}/$name" \
+                   "https://planet.openstreetmap.org/pbf/$name"; do
+            if curl -fsIL -o /dev/null "$u"; then url=$u; break; fi
+            echo "not at $u"
+          done
+          [ -n "$url" ] || { echo "::error::$name not found at any source"; exit 1; }
+          echo "url=$url" >> "$GITHUB_OUTPUT"
           echo "date=$d" >> "$GITHUB_OUTPUT"
-          echo "planet $name, data date $d"
+          echo "planet $url, data date $d"
       - name: Cells
         run: |
           sudo mkdir -p "$WORK" && sudo chown "$(id -u):$(id -g)" "$WORK"
