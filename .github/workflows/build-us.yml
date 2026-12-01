@@ -25,30 +25,29 @@ jobs:
     timeout-minutes: 20
     outputs:
       planet_url: ${{ steps.planet.outputs.url }}
+      planet_fallback: ${{ steps.planet.outputs.fallback }}
+      planet_md5: ${{ steps.planet.outputs.md5 }}
       date: ${{ steps.planet.outputs.date }}
     steps:
       - uses: actions/checkout@v4
       - name: Newest planet file
         id: planet
         run: |
-          # planet-latest.osm.pbf.md5 names the dated file, e.g. "<md5>  planet-261123.osm.pbf".
-          for base in https://ftp.osuosl.org/pub/openstreetmap/pbf https://planet.openstreetmap.org/pbf; do
-            name=$(curl -fsSL "$base/planet-latest.osm.pbf.md5" | awk '{print $2}') && [ -n "$name" ] && break
-          done
-          [[ "$name" =~ ^planet-[0-9]{6}\.osm\.pbf$ ]] || { echo "::error::could not find the planet file name ($name)"; exit 1; }
+          osm=https://planet.openstreetmap.org/pbf
+          name=$(curl -fsSL "$osm/" | grep -o 'planet-[0-9]\{6\}\.osm\.pbf' | sort -u | tail -1)
+          [ -n "$name" ] || { echo "::error::no dated planet file listed at $osm"; exit 1; }
+          md5=$(curl -fsSL "$osm/$name.md5" | awk '{print $1}')
           d=${name#planet-}; d=20${d:0:2}-${d:2:2}-${d:4:2}
-          # Every job must read the same file: the dated one, from the fastest source that has it.
-          url=""
-          for u in "https://ftp.osuosl.org/pub/openstreetmap/pbf/$name" \
-                   "https://osm-planet-us-west-2.s3.amazonaws.com/planet/pbf/${d:0:4}/$name" \
-                   "https://planet.openstreetmap.org/pbf/$name"; do
-            if curl -fsIL -o /dev/null "$u"; then url=$u; break; fi
-            echo "not at $u"
-          done
-          [ -n "$url" ] || { echo "::error::$name not found at any source"; exit 1; }
-          echo "url=$url" >> "$GITHUB_OUTPUT"
-          echo "date=$d" >> "$GITHUB_OUTPUT"
-          echo "planet $url, data date $d"
+          aws="https://osm-planet-us-west-2.s3.amazonaws.com/planet/pbf/${d:0:4}/$name"
+          # The OSUOSL mirror (fastest) only has planet-latest; use it while it is this file.
+          # Each job checks the MD5 and falls back to the dated copy on AWS.
+          latest=https://ftp.osuosl.org/pub/openstreetmap/pbf/planet-latest.osm.pbf
+          if [ "$(curl -fsSL "$latest.md5" | awk '{print $1}')" = "$md5" ]; then url=$latest; else url=$aws; fi
+          curl -fsIL -o /dev/null "$aws" || aws="$osm/$name"
+          {
+            echo "url=$url"; echo "fallback=$aws"; echo "md5=$md5"; echo "date=$d"
+          } >> "$GITHUB_OUTPUT"
+          echo "planet $name (md5 $md5): $url, fallback $aws"
       - name: Cells
         run: |
           sudo mkdir -p "$WORK" && sudo chown "$(id -u):$(id -g)" "$WORK"
@@ -85,7 +84,9 @@ jobs:
           name: cells
           path: /mnt/work
       - name: US extract
-        run: pipeline/fetch_us_extract.sh "$WORK/us.osm.pbf" "${{ needs.plan.outputs.planet_url }}"
+        run: |
+          pipeline/fetch_us_extract.sh "$WORK/us.osm.pbf" "${{ needs.plan.outputs.planet_url }}" \
+            "${{ needs.plan.outputs.planet_md5 }}" "${{ needs.plan.outputs.planet_fallback }}"
       - name: Valhalla tiles
         run: |
           docker pull -q ghcr.io/valhalla/valhalla:3.9.2
@@ -132,7 +133,9 @@ jobs:
           name: cells
           path: /mnt/work
       - name: US extract
-        run: pipeline/fetch_us_extract.sh "$WORK/us.osm.pbf" "${{ needs.plan.outputs.planet_url }}"
+        run: |
+          pipeline/fetch_us_extract.sh "$WORK/us.osm.pbf" "${{ needs.plan.outputs.planet_url }}" \
+            "${{ needs.plan.outputs.planet_md5 }}" "${{ needs.plan.outputs.planet_fallback }}"
       - name: Planetiler
         env:
           PLANETILER_HEAP: 12g
@@ -183,7 +186,9 @@ jobs:
           name: cells
           path: /mnt/work
       - name: US extract
-        run: pipeline/fetch_us_extract.sh "$WORK/us.osm.pbf" "${{ needs.plan.outputs.planet_url }}"
+        run: |
+          pipeline/fetch_us_extract.sh "$WORK/us.osm.pbf" "${{ needs.plan.outputs.planet_url }}" \
+            "${{ needs.plan.outputs.planet_md5 }}" "${{ needs.plan.outputs.planet_fallback }}"
       - name: Roads database
         run: |
           source pipeline/stages.sh
