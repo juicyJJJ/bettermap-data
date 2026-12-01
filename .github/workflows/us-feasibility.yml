@@ -1,0 +1,100 @@
+name: us-feasibility
+# Manual experiment: can one GitHub runner build whole-US Valhalla routing tiles and
+# Planetiler map tiles within the job limits? Publishes nothing; prints timings and sizes.
+on:
+  workflow_dispatch:
+    inputs:
+      part:
+        description: Which part to measure (valhalla, planetiler or both)
+        default: both
+        required: true
+permissions:
+  contents: read
+jobs:
+  valhalla:
+    if: inputs.part == 'valhalla' || inputs.part == 'both'
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Free disk space and use /mnt
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          sudo mkdir -p /mnt/work && sudo chown "$(id -u):$(id -g)" /mnt/work
+          nproc; free -g; df -h / /mnt
+      - name: Download US extract
+        working-directory: /mnt/work
+        run: |
+          start=$(date +%s)
+          curl -fsSL --retry 5 -o us.osm.pbf https://download.geofabrik.de/north-america/us-latest.osm.pbf
+          ls -l us.osm.pbf; echo "download_seconds=$(( $(date +%s) - start ))"
+          df -h /mnt
+      - name: Valhalla tiles
+        working-directory: /mnt/work
+        run: |
+          docker pull -q ghcr.io/valhalla/valhalla:3.9.2
+          vdocker() { docker run --rm --entrypoint "" -v /mnt/work:/data -w /data ghcr.io/valhalla/valhalla:3.9.2 "$@"; }
+          mkdir -p valhalla
+          vdocker bash -c "valhalla_build_config --mjolnir-tile-dir /data/valhalla/tiles \
+            --mjolnir-admin /data/valhalla/admins.sqlite --mjolnir-timezone '' \
+            --mjolnir-tile-extract '' --mjolnir-traffic-extract '' \
+            --mjolnir-concurrency $(nproc) > /data/valhalla/valhalla.json"
+          start=$(date +%s)
+          vdocker valhalla_build_admins -c /data/valhalla/valhalla.json /data/us.osm.pbf
+          echo "admins_seconds=$(( $(date +%s) - start ))"
+          start=$(date +%s)
+          ( while sleep 300; do date -u +%H:%M; free -g | sed -n 2p; df -h /mnt | tail -1; done ) &
+          vdocker valhalla_build_tiles -c /data/valhalla/valhalla.json /data/us.osm.pbf
+          echo "tiles_seconds=$(( $(date +%s) - start ))"
+          du -sh valhalla/tiles; find valhalla/tiles -name '*.gph' | wc -l
+          df -h /mnt
+      - name: Sizes per 2-degree cell
+        working-directory: /mnt/work
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" valhalla
+          PYTHONPATH="$GITHUB_WORKSPACE" python3 - <<'PY'
+          import os, collections
+          # Level sizes in degrees; tile id -> south-west corner.
+          sizes = {0: 4.0, 1: 1.0, 2: 0.25}
+          per_cell = collections.Counter()
+          for root, _, files in os.walk("valhalla/tiles"):
+              for f in files:
+                  if not f.endswith(".gph"):
+                      continue
+                  rel = os.path.relpath(os.path.join(root, f), "valhalla/tiles").split(os.sep)
+                  level = int(rel[0]); tid = int("".join(rel[1:])[:-4])
+                  size = sizes[level]; cols = int(360 / size)
+                  lat = (tid // cols) * size - 90; lon = (tid % cols) * size - 180
+                  cell = f"{int(lat // 2 * 2)}_{int(lon // 2 * 2)}"
+                  per_cell[cell] += os.path.getsize(os.path.join(root, f))
+          total = sum(per_cell.values())
+          print(f"cells with routing data: {len(per_cell)}; total {total/1e9:.2f} GB")
+          for cell, b in per_cell.most_common(15):
+              print(f"  {cell}: {b/1e6:.0f} MB")
+          PY
+  planetiler:
+    if: inputs.part == 'planetiler' || inputs.part == 'both'
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Free disk space and use /mnt
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          sudo mkdir -p /mnt/work && sudo chown "$(id -u):$(id -g)" /mnt/work
+          nproc; free -g; df -h / /mnt
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Download US extract
+        working-directory: /mnt/work
+        run: curl -fsSL --retry 5 -o us.osm.pbf https://download.geofabrik.de/north-america/us-latest.osm.pbf
+      - name: Planetiler
+        working-directory: /mnt/work
+        run: |
+          curl -fsSL --retry 5 -o planetiler.jar https://github.com/onthegomap/planetiler/releases/download/v0.9.3/planetiler.jar
+          start=$(date +%s)
+          java -Xmx12g -jar planetiler.jar --osm-path=us.osm.pbf --output=us.mbtiles --maxzoom=14 \
+            --download --download-dir=pt-data --tmpdir=pt-tmp --storage=mmap --nodemap-type=array \
+            --threads="$(nproc)" --force
+          echo "planetiler_seconds=$(( $(date +%s) - start ))"
+          ls -l us.mbtiles; df -h /mnt
