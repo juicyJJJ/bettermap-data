@@ -30,54 +30,9 @@ curl -fsSL --retry 5 -o region.osm.pbf "$GEOFABRIK/$REGION-latest.osm.pbf"
 ls -l region.osm.pbf region.poly
 
 step "Coverage and cells"
-# Coverage = outer ring of the .poly ([lon, lat] pairs); cells = 2-degree cells the outline touches.
-python3 - region.poly coverage.json cells.txt <<'PY'
-import json, sys
-from pipeline.cells import cells_for_bbox, cell_bbox
-poly, cov_out, cells_out = sys.argv[1:4]
-lines = [l.strip() for l in open(poly) if l.strip()]
-rings, ring = [], None
-for line in lines[1:]:  # first line is the polygon name
-    if ring is None:
-        if line == "END":
-            break  # end of file
-        ring = {"hole": line.startswith("!"), "pts": []}
-    elif line == "END":
-        rings.append(ring)
-        ring = None
-    else:
-        lon, lat = map(float, line.split()[:2])
-        ring["pts"].append([lon, lat])
-rings = [r for r in rings if r["pts"]]
-outer = [r for r in rings if not r["hole"]]
-outer.sort(key=lambda r: len(r["pts"]), reverse=True)
-coverage = outer[0]["pts"]
-if coverage[0] != coverage[-1]:
-    coverage.append(coverage[0])
-
-def inside(lon, lat, pts):
-    c = False
-    for i in range(len(pts) - 1):
-        x1, y1 = pts[i]; x2, y2 = pts[i + 1]
-        if (y1 > lat) != (y2 > lat) and lon < (x2 - x1) * (lat - y1) / (y2 - y1) + x1:
-            c = not c
-    return c
-
-lons = [p[0] for p in coverage]; lats = [p[1] for p in coverage]
-cells = []
-for cell in cells_for_bbox(min(lats), min(lons), max(lats), max(lons)):
-    s, w, n, e = cell_bbox(cell)
-    hit = any(s < lat < n and w < lon < e for lon, lat in coverage)
-    if not hit:
-        steps = 40
-        hit = any(inside(w + (e - w) * (i + .5) / steps, s + (n - s) * (j + .5) / steps, coverage)
-                  for i in range(steps) for j in range(steps))
-    if hit:
-        cells.append(cell)
-json.dump(coverage, open(cov_out, "w"))
-open(cells_out, "w").write("\n".join(cells) + "\n")
-print(f"coverage: {len(coverage)} points; {len(cells)} cells: {' '.join(cells)}")
-PY
+# Coverage = largest outer ring of the .poly ([lon, lat] pairs; the manifest holds one ring);
+# cells = 2-degree cells any outer ring touches (islands included).
+python3 -m pipeline.poly region.poly coverage.json cells.txt
 
 step "Assets: glyphs, sprite"
 rm -rf assets && mkdir -p assets/glyphs fonts
