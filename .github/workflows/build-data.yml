@@ -8,6 +8,10 @@ on:
         description: Geofabrik region under north-america/us
         default: california
         required: true
+      publish:
+        description: Publish the release (false = build only, to test the pipeline)
+        default: 'true'
+        required: true
 permissions:
   contents: write
 concurrency:
@@ -42,6 +46,7 @@ jobs:
       - name: Build
         run: pipeline/build.sh "$REGION" "$RUNNER_TEMP/work"
       - name: Publish release
+        if: inputs.publish != 'false'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

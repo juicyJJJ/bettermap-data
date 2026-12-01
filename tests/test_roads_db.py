@@ -181,3 +181,32 @@ def test_stale_roads_files_removed(tmp_path):
     assert not (out / "roads-10_10.sqlite").exists()
     assert (out / "other.txt").exists()
     assert sorted(os.listdir(out)) == sorted([os.path.basename(p) for p in result.values()] + ["other.txt"])
+
+
+def _dump(paths):
+    """Every row of every table, per cell."""
+    out = {}
+    for cell, path in paths.items():
+        conn = sqlite3.connect(path)
+        try:
+            # skip the rtree/fts5 shadow tables (ways_rtree_node, names_data, ...)
+            shadow = ("ways_rtree_", "nodes_rtree_", "names_")
+            tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
+                      if not r[0].startswith(shadow)]
+            out[cell] = {t: sorted(conn.execute(f"SELECT * FROM {t}").fetchall(), key=repr) for t in tables}
+        finally:
+            conn.close()
+    return out
+
+
+def test_enforcement_members_first_pass():
+    # route relation 203 is not an enforcement relation, so it contributes nothing
+    assert roads_db._enforcement_members(FIXTURE) == ({9, 12}, {100, 102})
+
+
+def test_disk_backed_location_index_gives_same_result(built, tmp_path):
+    idx_file = tmp_path / "nodes.idx"
+    out = roads_db.build(FIXTURE, str(tmp_path / "out"), idx=f"sparse_file_array,{idx_file}")
+    assert idx_file.exists()
+    assert _dump(out) == _dump(built)
+    assert {"ways", "nodes", "relations", "relation_bbox", "names"} <= set(next(iter(_dump(out).values())))

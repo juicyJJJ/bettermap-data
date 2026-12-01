@@ -145,8 +145,28 @@ def _point_in_cell(points: list[tuple[float, float]], cell: str) -> tuple[float,
     return None
 
 
+def _enforcement_members(osm_path: str) -> tuple[set[int], set[int]]:
+    """Node ids and way ids that are members of type=enforcement relations.
+
+    A relation-only pass over the file (cheap: node and way blocks are not
+    decoded), so the main pass only has to remember the locations of these few
+    objects instead of every kept node and way."""
+    node_ids: set[int] = set()
+    way_ids: set[int] = set()
+    fp = osmium.FileProcessor(osm_path, osmium.osm.RELATION).with_filter(
+        osmium.filter.TagFilter(("type", "enforcement")))
+    for r in fp:
+        for m in r.members:
+            if m.type == "n":
+                node_ids.add(m.ref)
+            elif m.type == "w":
+                way_ids.add(m.ref)
+    return node_ids, way_ids
+
+
 class _Builder(osmium.SimpleHandler):
-    def __init__(self, out_dir: str) -> None:
+    def __init__(self, out_dir: str, relation_nodes: set[int] | None = None,
+                 relation_ways: set[int] | None = None) -> None:
         super().__init__()
         import sqlite3
         self._sqlite3 = sqlite3
@@ -154,8 +174,12 @@ class _Builder(osmium.SimpleHandler):
         self.dbs: dict[str, "sqlite3.Connection"] = {}
         # (cell, street name) -> (longest way length, midpoint lat, lon)
         self.streets: dict[tuple[str, str], tuple[float, float, float]] = {}
-        self.node_loc: dict[int, tuple[float, float]] = {}   # kept nodes, for relation bounds
-        self.way_box: dict[int, tuple[float, float, float, float]] = {}  # kept ways
+        # Members of enforcement relations (from a first pass); only their
+        # locations are remembered, for relation bounds.
+        self.relation_nodes: set[int] = relation_nodes or set()
+        self.relation_ways: set[int] = relation_ways or set()
+        self.node_loc: dict[int, tuple[float, float]] = {}   # kept relation-member nodes
+        self.way_box: dict[int, tuple[float, float, float, float]] = {}  # kept relation-member ways
         self.bad_locations = 0      # way node refs with no valid location (skipped)
         self.ways_with_bad = 0      # ways that had at least one
 
@@ -190,7 +214,8 @@ class _Builder(osmium.SimpleHandler):
             db = self.db(cell_id(lat, lon))
             db.execute("INSERT OR REPLACE INTO nodes VALUES(?, ?, ?, ?)", (n.id, lat, lon, _dumps(tags)))
             db.execute("INSERT OR REPLACE INTO nodes_rtree VALUES(?, ?, ?, ?, ?)", (n.id, lat, lat, lon, lon))
-            self.node_loc[n.id] = (lat, lon)
+            if n.id in self.relation_nodes:
+                self.node_loc[n.id] = (lat, lon)
         category = poi_category(tags)
         if category and tags.get("name"):
             self._add_place(tags["name"], category, lat, lon)
@@ -242,7 +267,8 @@ class _Builder(osmium.SimpleHandler):
             db.execute("INSERT OR REPLACE INTO ways VALUES(?, ?, ?, ?, ?)", (w.id, _dumps(kept), geom, clat, clon))
             db.execute("INSERT OR REPLACE INTO ways_rtree VALUES(?, ?, ?, ?, ?)",
                        (w.id, min_lat, max_lat, min_lon, max_lon))
-        self.way_box[w.id] = (min_lat, max_lat, min_lon, max_lon)
+        if w.id in self.relation_ways:
+            self.way_box[w.id] = (min_lat, max_lat, min_lon, max_lon)
 
         name = tags.get("name")
         if road and name:
@@ -299,13 +325,21 @@ class _Builder(osmium.SimpleHandler):
         return result
 
 
-def build(osm_path: str, out_dir: str) -> dict[str, str]:
+def build(osm_path: str, out_dir: str, idx: str = "flex_mem") -> dict[str, str]:
     """Reads an .osm/.pbf file and writes roads-<cell>.sqlite for every cell with
-    data. Returns cell -> path."""
+    data. Returns cell -> path.
+
+    idx is the libosmium node location index. The default keeps it in memory;
+    for a large extract pass a disk-backed one such as
+    "sparse_file_array,/path/nodes.idx" (the file is created/overwritten)."""
     os.makedirs(out_dir, exist_ok=True)
     # Files from an earlier run for cells that no longer have data must not linger.
     for stale in glob.glob(os.path.join(glob.escape(out_dir), "roads-*.sqlite")):
         os.remove(stale)
-    builder = _Builder(out_dir)
-    builder.apply_file(osm_path, locations=True)
+    relation_nodes, relation_ways = _enforcement_members(osm_path)
+    builder = _Builder(out_dir, relation_nodes, relation_ways)
+    # Untagged objects are dropped in C++ (after the location index has seen the
+    # nodes), so the ~all untagged nodes never reach the Python callbacks, which
+    # ignore them anyway.
+    builder.apply_file(osm_path, locations=True, idx=idx, filters=[osmium.filter.EmptyTagFilter()])
     return builder.finish()

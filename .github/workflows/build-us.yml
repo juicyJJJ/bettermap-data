@@ -1,0 +1,224 @@
+name: build-us
+# Whole-US offline data. One runner can't build routing, map tiles and the roads
+# database within the 6-hour job limit, and a release holds at most 1,000 files,
+# so: a plan job picks the planet file and the cells; three jobs build in
+# parallel, each uploading its files to its own companion release; the publish
+# job writes manifest.json (each file names its release) and assets.zip into the
+# main release, which is what the app looks for.
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: build-us
+  cancel-in-progress: false
+env:
+  WORK: /mnt/work
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      planet_url: ${{ steps.planet.outputs.url }}
+      date: ${{ steps.planet.outputs.date }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Newest planet file
+        id: planet
+        run: |
+          base=https://ftp.osuosl.org/pub/openstreetmap/pbf
+          name=$(curl -fsSL "$base/" | grep -o 'planet-[0-9]\{6\}\.osm\.pbf' | sort -u | tail -1)
+          [ -n "$name" ] || { echo "::error::no planet file listed at $base"; exit 1; }
+          d=${name#planet-}; d=20${d:0:2}-${d:2:2}-${d:4:2}
+          echo "url=$base/$name" >> "$GITHUB_OUTPUT"
+          echo "date=$d" >> "$GITHUB_OUTPUT"
+          echo "planet $name, data date $d"
+      - name: Cells
+        run: |
+          sudo mkdir -p "$WORK" && sudo chown "$(id -u):$(id -g)" "$WORK"
+          curl -fsSL --retry 5 -o "$WORK/us.poly" https://download.geofabrik.de/north-america/us.poly
+          source pipeline/stages.sh
+          stage_cells "$WORK/us.poly"
+          echo "::endgroup::"
+          wc -w "$WORK/cells.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cells
+          path: |
+            /mnt/work/cells.txt
+            /mnt/work/coverage.json
+            /mnt/work/rings.json
+          retention-days: 3
+
+  routing:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      TAG: offline-files-us-${{ needs.plan.outputs.date }}-routing
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium
+          sudo mkdir -p "$WORK" && sudo chown "$(id -u):$(id -g)" "$WORK"
+          df -h /
+      - uses: actions/download-artifact@v4
+        with:
+          name: cells
+          path: /mnt/work
+      - name: US extract
+        run: pipeline/fetch_us_extract.sh "$WORK/us.osm.pbf" "${{ needs.plan.outputs.planet_url }}"
+      - name: Valhalla tiles
+        run: |
+          docker pull -q ghcr.io/valhalla/valhalla:3.9.2
+          source pipeline/stages.sh
+          stage_valhalla "$WORK/us.osm.pbf"
+          echo "::endgroup::"
+          rm -f "$WORK/us.osm.pbf"
+      - name: Upload to ${{ env.TAG }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRUNE: '0'
+        run: |
+          pipeline/publish_release.sh "$TAG" "$WORK/out" \
+            "Routing tiles for offline-data-us-${{ needs.plan.outputs.date }}. Map data © OpenStreetMap contributors, ODbL."
+          python3 -m pipeline.manifest describe "$TAG" "$WORK/files-routing.json" "$WORK"/out/valhalla-*.tar
+      - uses: actions/upload-artifact@v4
+        with:
+          name: files-routing
+          path: |
+            /mnt/work/files-routing.json
+            /mnt/work/assets/valhalla-config.json
+          retention-days: 3
+
+  maps:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      TAG: offline-files-us-${{ needs.plan.outputs.date }}-maps
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium
+          sudo mkdir -p "$WORK" && sudo chown "$(id -u):$(id -g)" "$WORK"
+          df -h /
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/download-artifact@v4
+        with:
+          name: cells
+          path: /mnt/work
+      - name: US extract
+        run: pipeline/fetch_us_extract.sh "$WORK/us.osm.pbf" "${{ needs.plan.outputs.planet_url }}"
+      - name: Planetiler
+        env:
+          PLANETILER_HEAP: 12g
+          PLANETILER_STORAGE: mmap
+        run: |
+          sudo apt-get install -y -q pigz
+          source pipeline/stages.sh
+          stage_maps "$WORK/us.osm.pbf"
+          echo "::endgroup::"
+      - name: Upload to ${{ env.TAG }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRUNE: '0'
+        run: |
+          pipeline/publish_release.sh "$TAG" "$WORK/maps" \
+            "Map tiles for offline-data-us-${{ needs.plan.outputs.date }}. Map data © OpenStreetMap contributors, ODbL."
+          python3 -m pipeline.manifest describe "$TAG" "$WORK/files-maps.json" "$WORK"/maps/map-*.mbtiles.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: files-maps
+          path: /mnt/work/files-maps.json
+          retention-days: 3
+
+  roads:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      TAG: offline-files-us-${{ needs.plan.outputs.date }}-roads
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium
+          sudo mkdir -p "$WORK" && sudo chown "$(id -u):$(id -g)" "$WORK"
+          df -h /
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q osmium-tool pigz
+          pip install osmium
+      - uses: actions/download-artifact@v4
+        with:
+          name: cells
+          path: /mnt/work
+      - name: US extract
+        run: pipeline/fetch_us_extract.sh "$WORK/us.osm.pbf" "${{ needs.plan.outputs.planet_url }}"
+      - name: Roads database
+        run: |
+          source pipeline/stages.sh
+          # A disk-backed node index: an in-memory one doesn't fit 16 GB for the US.
+          ROADS_INDEX="sparse_file_array,$WORK/nodes.idx" stage_roads "$WORK/us.osm.pbf"
+          echo "::endgroup::"
+      - name: Upload to ${{ env.TAG }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRUNE: '0'
+        run: |
+          pipeline/publish_release.sh "$TAG" "$WORK/roads" \
+            "Road data for offline-data-us-${{ needs.plan.outputs.date }}. Map data © OpenStreetMap contributors, ODbL."
+          python3 -m pipeline.manifest describe "$TAG" "$WORK/files-roads.json" "$WORK"/roads/roads-*.sqlite.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: files-roads
+          path: /mnt/work/files-roads.json
+          retention-days: 3
+
+  publish:
+    needs: [plan, routing, maps, roads]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TAG: offline-data-us-${{ needs.plan.outputs.date }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo mkdir -p "$WORK" && sudo chown "$(id -u):$(id -g)" "$WORK"
+      - uses: actions/download-artifact@v4
+        with:
+          name: cells
+          path: /mnt/work
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: files-*
+          path: /mnt/work/files
+          merge-multiple: true
+      - name: assets.zip and manifest
+        run: |
+          source pipeline/stages.sh
+          stage_assets
+          cp "$WORK/files/assets/valhalla-config.json" "$WORK/assets/"
+          stage_assets_zip
+          echo "::endgroup::"
+          python3 -m pipeline.manifest assemble "$WORK/out" "${{ needs.plan.outputs.date }}" "$VALHALLA_VERSION" us \
+            "$WORK/coverage.json" "$WORK/rings.json" "$WORK"/files/files-*.json
+          ls -l "$WORK/out"
+      - name: Publish ${{ env.TAG }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pipeline/publish_release.sh "$TAG" "$WORK/out" \
+            "Offline data for the whole US, OSM data of ${{ needs.plan.outputs.date }}. Data files are in the offline-files-us-${{ needs.plan.outputs.date }}-* releases. Map data © OpenStreetMap contributors, ODbL."

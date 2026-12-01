@@ -19,6 +19,10 @@ case "$*" in
       *) echo "gh: Server Error (HTTP 502)" >&2; exit 1 ;;
     esac ;;
   "api --paginate repos/o/r/releases/42/assets"*) cat "$FAKE_ASSETS" ;;
+  "release upload "*)
+    # FAKE_UPLOAD_FAIL: the first upload fails having stored nothing.
+    if [ -n "$FAKE_UPLOAD_FAIL" ] && [ ! -e "$FAKE_LOG.failed" ]; then touch "$FAKE_LOG.failed"; exit 1; fi
+    for a in "$@"; do case "$a" in /*) echo "9 $(basename "$a")" >> "$FAKE_ASSETS" ;; esac; done ;;
 esac
 exit 0
 """
@@ -39,7 +43,7 @@ def env(tmp_path):
     assets.write_text("1 manifest.json\n2 valhalla-32_-118.tar\n3 valhalla-40_-124.tar\n")
     log = tmp_path / "gh.log"
     e = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", GITHUB_REPOSITORY="o/r",
-             FAKE_LOG=str(log), FAKE_ASSETS=str(assets), FAKE_LOOKUP="ok")
+             FAKE_LOG=str(log), FAKE_ASSETS=str(assets), FAKE_LOOKUP="ok", RETRY_WAIT="0")
     return e, out, log
 
 
@@ -80,3 +84,31 @@ def test_lookup_error_fails_without_creating(env):
     c = calls(log)
     assert not any(x.startswith("release create") or x.startswith("release upload") for x in c)
     assert "HTTP 502" in r.stderr
+
+
+def test_no_prune_keeps_other_assets(env):
+    e, out, log = env
+    r = run(e, out, PRUNE="0")
+    assert r.returncode == 0, r.stderr
+    assert not any(x.startswith("api -X DELETE") for x in calls(log))
+
+
+def test_failed_upload_is_retried_for_missing_files_only(env):
+    e, out, log = env
+    (out / "map-32_-118.mbtiles.gz").write_text("m")
+    r = run(e, out, FAKE_UPLOAD_FAIL="1")
+    assert r.returncode == 0, r.stderr
+    uploads = [x for x in calls(log) if x.startswith("release upload")]
+    assert len(uploads) == 2
+    # manifest.json and the tar were already listed; only the new file is sent again.
+    assert f"{out}/map-32_-118.mbtiles.gz" in uploads[1] and "manifest.json" not in uploads[1]
+
+
+def test_size_mismatch_counts_as_missing(env, tmp_path):
+    e, out, log = env
+    assets = tmp_path / "assets.txt"
+    assets.write_text("1 manifest.json 1\n2 valhalla-32_-118.tar 999\n")
+    r = run(e, out, FAKE_UPLOAD_FAIL="1")
+    assert r.returncode == 0, r.stderr
+    uploads = [x for x in calls(log) if x.startswith("release upload")]
+    assert len(uploads) == 2 and "valhalla-32_-118.tar" in uploads[1] and "manifest.json" not in uploads[1]
