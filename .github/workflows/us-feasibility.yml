@@ -38,26 +38,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
+      - uses: actions/checkout@v4
       - name: Free disk space and use /mnt
         run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium; docker system prune -af -q >/dev/null
           sudo mkdir -p /mnt/work && sudo chown "$(id -u):$(id -g)" /mnt/work
           nproc; free -g; df -h / /mnt
       - name: Download US extract
         working-directory: /mnt/work
         run: |
-          # Resumes after stalls (no data for 60 s) or refused connections; logs progress.
-          fetch() { out=$1; url=$2
-            for i in $(seq 1 40); do
-              curl -fL -C - --connect-timeout 30 --speed-limit 50000 --speed-time 60 \
-                -sS -o "$out" "$url" && return 0
-              echo "attempt $i stopped (exit $?) at $(du -h "$out" 2>/dev/null | cut -f1); retrying in 20 s"
-              sleep 20
-            done; return 1; }
-          start=$(date +%s)
-          fetch us.osm.pbf https://download.geofabrik.de/north-america/us-latest.osm.pbf
-          ls -l us.osm.pbf; echo "download_seconds=$(( $(date +%s) - start ))"
-          df -h /mnt
+          "$GITHUB_WORKSPACE/pipeline/fetch_us_extract.sh" /mnt/work/us.osm.pbf
       - name: Valhalla tiles
         working-directory: /mnt/work
         run: |
@@ -106,9 +96,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
+      - uses: actions/checkout@v4
       - name: Free disk space and use /mnt
         run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium; docker system prune -af -q >/dev/null
           sudo mkdir -p /mnt/work && sudo chown "$(id -u):$(id -g)" /mnt/work
           nproc; free -g; df -h / /mnt
       - uses: actions/setup-java@v4
@@ -118,26 +109,14 @@ jobs:
       - name: Download US extract
         working-directory: /mnt/work
         run: |
-          # When both jobs run, wait so the two downloads do not overlap (Geofabrik refuses some).
-          if [ "${{ inputs.part }}" = both ]; then sleep 1200; fi
-          # Resumes after stalls (no data for 60 s) or refused connections; logs progress.
-          fetch() { out=$1; url=$2
-            for i in $(seq 1 40); do
-              curl -fL -C - --connect-timeout 30 --speed-limit 50000 --speed-time 60 \
-                -sS -o "$out" "$url" && return 0
-              echo "attempt $i stopped (exit $?) at $(du -h "$out" 2>/dev/null | cut -f1); retrying in 20 s"
-              sleep 20
-            done; return 1; }
-          start=$(date +%s)
-          fetch us.osm.pbf https://download.geofabrik.de/north-america/us-latest.osm.pbf
-          ls -l us.osm.pbf; echo "download_seconds=$(( $(date +%s) - start ))"
+          "$GITHUB_WORKSPACE/pipeline/fetch_us_extract.sh" /mnt/work/us.osm.pbf
       - name: Planetiler
         working-directory: /mnt/work
         run: |
           curl -fsSL --retry 5 -o planetiler.jar https://github.com/onthegomap/planetiler/releases/download/v0.9.3/planetiler.jar
           start=$(date +%s)
           java -Xmx12g -jar planetiler.jar --osm-path=us.osm.pbf --output=us.mbtiles --maxzoom=14 \
-            --download --download-dir=pt-data --tmpdir=pt-tmp --storage=mmap --nodemap-type=array \
+            --download --download-dir=pt-data --tmpdir=pt-tmp --storage=mmap --nodemap-type=sparsearray \
             --threads="$(nproc)" --force
           echo "planetiler_seconds=$(( $(date +%s) - start ))"
           ls -l us.mbtiles; df -h /mnt
