@@ -8,6 +8,7 @@
 # waiting longer each round, and the script fails if any are still missing.
 # Usage: pipeline/publish_release.sh <tag> <out_dir> <notes>
 # Env: PRUNE=0 keeps assets not in <out_dir> (several jobs filling one release);
+#      DRAFT=true creates a missing release as a draft (the app ignores drafts);
 #      RETRY_WAIT seconds between retry rounds, times the round number (default 60).
 # Needs: gh (with GH_TOKEN), GITHUB_REPOSITORY=owner/repo.
 set -euo pipefail
@@ -26,7 +27,9 @@ trap 'rm -f "$err" "$assets"' EXIT
 if gh api "repos/$REPO/releases/tags/$TAG" --jq .id >/dev/null 2>"$err"; then
   echo "release $TAG exists"
 elif grep -q "HTTP 404" "$err"; then
-  gh release create "$TAG" --title "$TAG" --notes "$NOTES"
+  draft=()
+  [ "${DRAFT:-}" = true ] && draft=(--draft)
+  gh release create "$TAG" --title "$TAG" --notes "$NOTES" "${draft[@]}"
 else
   cat "$err" >&2
   echo "::error::could not look up release $TAG"

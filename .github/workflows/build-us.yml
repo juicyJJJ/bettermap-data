@@ -7,6 +7,11 @@ name: build-us
 # main release, which is what the app looks for.
 on:
   workflow_dispatch:
+    inputs:
+      draft:
+        description: Keep the main release a draft (the app ignores drafts until it is published)
+        default: 'true'
+        required: true
 permissions:
   contents: write
 concurrency:
@@ -219,6 +224,7 @@ jobs:
       - name: Publish ${{ env.TAG }}
         env:
           GH_TOKEN: ${{ github.token }}
+          DRAFT: ${{ inputs.draft }}
         run: |
           pipeline/publish_release.sh "$TAG" "$WORK/out" \
             "Offline data for the whole US, OSM data of ${{ needs.plan.outputs.date }}. Data files are in the offline-files-us-${{ needs.plan.outputs.date }}-* releases. Map data © OpenStreetMap contributors, ODbL."

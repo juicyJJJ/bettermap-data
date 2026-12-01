@@ -75,6 +75,7 @@ def test_missing_release_is_created(env):
     assert r.returncode == 0, r.stderr
     c = calls(log)
     assert any(x.startswith("release create offline-data-2026-12") for x in c)
+    assert not any("--draft" in x for x in c)
 
 
 def test_lookup_error_fails_without_creating(env):
@@ -112,3 +113,11 @@ def test_size_mismatch_counts_as_missing(env, tmp_path):
     assert r.returncode == 0, r.stderr
     uploads = [x for x in calls(log) if x.startswith("release upload")]
     assert len(uploads) == 2 and "valhalla-32_-118.tar" in uploads[1] and "manifest.json" not in uploads[1]
+
+
+def test_draft_creates_a_draft_release(env):
+    e, out, log = env
+    r = run(e, out, FAKE_LOOKUP="404", DRAFT="true")
+    assert r.returncode == 0, r.stderr
+    (create,) = [x for x in calls(log) if x.startswith("release create")]
+    assert create.endswith("--draft")
