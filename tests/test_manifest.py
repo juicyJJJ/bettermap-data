@@ -14,7 +14,8 @@ def test_manifest_sha256(tmp_path):
         [[-124.0, 32.0], [-114.0, 32.0], [-114.0, 42.0], [-124.0, 42.0]],
         {"32_-118": {"roads": str(roads), "valhalla": str(tar)}},
     )
-    data = json.load(open(path))
+    with open(path) as f:
+        data = json.load(f)
     assert path.endswith("manifest.json")
     assert data["dataDate"] == "2026-11-03" and data["valhallaVersion"] == "3.9.2" and data["region"] == "california"
     assert data["coverage"][0] == [-124.0, 32.0]

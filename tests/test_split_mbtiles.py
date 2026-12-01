@@ -73,3 +73,15 @@ def test_split_mbtiles_keeps_metadata_and_omits_empty_cells(source, tmp_path):
     out = split_mbtiles.split(source, str(tmp_path / "out2"), [CELL_A, "-60_-100"])
     assert list(out) == [CELL_A]
     assert not (tmp_path / "out2" / "map--60_-100.mbtiles").exists()
+
+
+def test_split_mbtiles_removes_partial_file_on_error(tmp_path):
+    bad = tmp_path / "bad.mbtiles"
+    conn = sqlite3.connect(bad)
+    conn.execute("CREATE TABLE metadata(name TEXT, value TEXT)")  # no tiles table
+    conn.commit()
+    conn.close()
+    out_dir = tmp_path / "out"
+    with pytest.raises(sqlite3.OperationalError):
+        split_mbtiles.split(str(bad), str(out_dir), [CELL_A])
+    assert list(out_dir.iterdir()) == []

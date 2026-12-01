@@ -1,13 +1,17 @@
 """Builds one road/POI SQLite database per 2-degree cell from OSM data."""
 from __future__ import annotations
 
+import glob
 import json
+import logging
 import math
 import os
 
 import osmium
 
-from .cells import cell_id, cells_for_bbox
+from .cells import cell_bbox, cell_id, cells_for_bbox
+
+log = logging.getLogger(__name__)
 
 SCHEMA_SQL = """
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
@@ -86,20 +90,59 @@ def _haversine(a: tuple[float, float], b: tuple[float, float]) -> float:
     return 2 * 6371000.0 * math.asin(math.sqrt(h))
 
 
-def _length_and_midpoint(points: list[tuple[float, float]]) -> tuple[float, tuple[float, float]]:
-    segments = [_haversine(points[i], points[i + 1]) for i in range(len(points) - 1)]
-    total = sum(segments)
-    if total == 0:
-        return 0.0, points[0]
-    half = total / 2
-    walked = 0.0
-    for i, seg in enumerate(segments):
-        if walked + seg >= half:
-            f = (half - walked) / seg if seg else 0.0
-            a, b = points[i], points[i + 1]
-            return total, (a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f)
-        walked += seg
-    return total, points[-1]
+def _clip_segment(a: tuple[float, float], b: tuple[float, float],
+                  box: tuple[float, float, float, float]):
+    """Liang-Barsky: the part of segment a-b inside box (south, west, north, east),
+    or None."""
+    s, w, n, e = box
+    t0, t1 = 0.0, 1.0
+    dlat, dlon = b[0] - a[0], b[1] - a[1]
+    for p, q in ((-dlat, a[0] - s), (dlat, n - a[0]), (-dlon, a[1] - w), (dlon, e - a[1])):
+        if p == 0:
+            if q < 0:
+                return None
+        else:
+            r = q / p
+            if p < 0:
+                if r > t1:
+                    return None
+                t0 = max(t0, r)
+            else:
+                if r < t0:
+                    return None
+                t1 = min(t1, r)
+    return ((a[0] + dlat * t0, a[1] + dlon * t0), (a[0] + dlat * t1, a[1] + dlon * t1))
+
+
+def _point_in_cell(points: list[tuple[float, float]], cell: str) -> tuple[float, tuple[float, float]] | None:
+    """Length of the way inside the cell and a point on the way that lies in the
+    cell (the midpoint of the inside part when possible), or None when no point
+    of the way falls in the cell."""
+    box = cell_bbox(cell)
+    pieces = []
+    for i in range(len(points) - 1):
+        clipped = _clip_segment(points[i], points[i + 1], box)
+        if clipped is not None:
+            pieces.append((clipped, _haversine(*clipped)))
+    candidates: list[tuple[float, float]] = []
+    total = sum(length for _, length in pieces)
+    if total > 0:
+        half, walked = total / 2, 0.0
+        for (a, b), length in pieces:
+            if walked + length >= half:
+                f = (half - walked) / length if length else 0.0
+                candidates.append((a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f))
+                break
+            walked += length
+    # Fall back to clipped endpoints and vertices (the midpoint can land on a cell
+    # edge, which belongs to the neighbouring cell).
+    for (a, b), _ in pieces:
+        candidates.append(((a[0] + b[0]) / 2, (a[1] + b[1]) / 2))
+    candidates += points
+    for point in candidates:
+        if cell_id(*point) == cell:
+            return total, point
+    return None
 
 
 class _Builder(osmium.SimpleHandler):
@@ -113,6 +156,8 @@ class _Builder(osmium.SimpleHandler):
         self.streets: dict[tuple[str, str], tuple[float, float, float]] = {}
         self.node_loc: dict[int, tuple[float, float]] = {}   # kept nodes, for relation bounds
         self.way_box: dict[int, tuple[float, float, float, float]] = {}  # kept ways
+        self.bad_locations = 0      # way node refs with no valid location (skipped)
+        self.ways_with_bad = 0      # ways that had at least one
 
     def db(self, cell: str):
         conn = self.dbs.get(cell)
@@ -161,12 +206,19 @@ class _Builder(osmium.SimpleHandler):
         if not (keep or named_poi):
             return
         points: list[tuple[float, float]] = []
-        try:
-            for ref in w.nodes:
+        bad = 0
+        for ref in w.nodes:
+            # A node missing from the extract has no location: skip just that node.
+            try:
                 if ref.location.valid():
                     points.append((ref.location.lat, ref.location.lon))
-        except osmium.InvalidLocationError:
-            pass
+                    continue
+            except osmium.InvalidLocationError:
+                pass
+            bad += 1
+        if bad:
+            self.bad_locations += bad
+            self.ways_with_bad += 1
         if not points:
             return
         min_lat = min(p[0] for p in points)
@@ -194,8 +246,11 @@ class _Builder(osmium.SimpleHandler):
 
         name = tags.get("name")
         if road and name:
-            length, mid = _length_and_midpoint(points)
             for cell in cells:
+                inside = _point_in_cell(points, cell)
+                if inside is None:
+                    continue  # the bounding box overlaps the cell but the way doesn't enter it
+                length, mid = inside
                 key = (cell, name)
                 if key not in self.streets or length > self.streets[key][0]:
                     self.streets[key] = (length, mid[0], mid[1])
@@ -228,6 +283,9 @@ class _Builder(osmium.SimpleHandler):
             db.execute("INSERT OR REPLACE INTO relation_bbox VALUES(?, ?, ?, ?, ?)", (r.id, *box))
 
     def finish(self) -> dict[str, str]:
+        if self.bad_locations:
+            log.warning("skipped %d node location(s) missing from the extract in %d way(s)",
+                        self.bad_locations, self.ways_with_bad)
         for (cell, name), (_length, lat, lon) in self.streets.items():
             self.db(cell).execute(
                 "INSERT INTO names(name, kind, category, lat, lon) VALUES(?, 'street', NULL, ?, ?)",
@@ -245,6 +303,9 @@ def build(osm_path: str, out_dir: str) -> dict[str, str]:
     """Reads an .osm/.pbf file and writes roads-<cell>.sqlite for every cell with
     data. Returns cell -> path."""
     os.makedirs(out_dir, exist_ok=True)
+    # Files from an earlier run for cells that no longer have data must not linger.
+    for stale in glob.glob(os.path.join(glob.escape(out_dir), "roads-*.sqlite")):
+        os.remove(stale)
     builder = _Builder(out_dir)
     builder.apply_file(osm_path, locations=True)
     return builder.finish()

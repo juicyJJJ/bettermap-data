@@ -137,3 +137,47 @@ def test_named_poi_way_indexed_as_place(built):
     assert (kind, category) == ("place", "leisure=park")
     assert (round(lat, 4), round(lon, 4)) == (33.996, -117.879)
     assert q(db, "SELECT COUNT(*) FROM ways WHERE id=108") == [(0,)]   # indexed, not stored as a road
+
+
+def test_street_name_point_lies_on_way_inside_its_cell(built):
+    # Borderline Road runs lon -117.99 to -118.01; its overall midpoint (-118.0)
+    # belongs to 32_-118, so the 32_-120 row needs a point of its own.
+    for cell, path in built.items():
+        for lat, lon in q(path, "SELECT lat, lon FROM names WHERE kind='street'"):
+            assert roads_db.cell_id(lat, lon) == cell, (cell, lat, lon)
+    ((lat, lon),) = q(built["32_-120"], "SELECT lat, lon FROM names WHERE name='Borderline Road'")
+    assert lat == pytest.approx(33.95) and -118.01 <= lon < -118.0
+
+
+MISSING_NODE_OSM = """<?xml version='1.0' encoding='UTF-8'?>
+<osm version="0.6" generator="hand">
+  <node id="1" lat="33.9000" lon="-117.9000"/>
+  <node id="3" lat="33.9020" lon="-117.9000"/>
+  <node id="4" lat="33.9030" lon="-117.9000"/>
+  <way id="100">
+    <nd ref="1"/><nd ref="2"/><nd ref="3"/><nd ref="4"/>
+    <tag k="highway" v="residential"/>
+  </way>
+</osm>
+"""
+
+
+def test_invalid_node_location_skips_only_that_node_and_is_logged(tmp_path, caplog):
+    osm = tmp_path / "missing.osm"
+    osm.write_text(MISSING_NODE_OSM)
+    with caplog.at_level("WARNING", logger="pipeline.roads_db"):
+        out = roads_db.build(str(osm), str(tmp_path / "out"))
+    (geom,) = q(out["32_-118"], "SELECT geom FROM ways WHERE id=100")[0]
+    assert json.loads(geom) == [[33.9, -117.9], [33.902, -117.9], [33.903, -117.9]]
+    assert "1 node location" in caplog.text and "1 way" in caplog.text
+
+
+def test_stale_roads_files_removed(tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "roads-10_10.sqlite").write_bytes(b"old run")
+    (out / "other.txt").write_text("keep")
+    result = roads_db.build(FIXTURE, str(out))
+    assert not (out / "roads-10_10.sqlite").exists()
+    assert (out / "other.txt").exists()
+    assert sorted(os.listdir(out)) == sorted([os.path.basename(p) for p in result.values()] + ["other.txt"])
