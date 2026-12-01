@@ -47,9 +47,5 @@ jobs:
         run: |
           TAG="offline-data-$(date -u +%Y-%m)"
           OUT="$RUNNER_TEMP/work/out"
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "$TAG" \
-              --notes "Offline data for $REGION built $(date -u +%Y-%m-%d). Map data © OpenStreetMap contributors, ODbL."
-          fi
-          gh release upload "$TAG" "$OUT"/* --clobber
-          gh release view "$TAG" --json assets --jq '.assets | length'
+          pipeline/publish_release.sh "$TAG" "$OUT" \
+            "Offline data for $REGION built $(date -u +%Y-%m-%d). Map data © OpenStreetMap contributors, ODbL."

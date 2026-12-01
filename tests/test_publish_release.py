@@ -1,0 +1,82 @@
+import os
+import stat
+import subprocess
+
+import pytest
+
+SCRIPT = os.path.join(os.path.dirname(__file__), "..", "pipeline", "publish_release.sh")
+
+# Stands in for the gh CLI: logs every call, answers the release lookup as
+# FAKE_LOOKUP says (ok / 404 / 500) and lists the assets in FAKE_ASSETS.
+FAKE_GH = r"""#!/usr/bin/env bash
+echo "$*" >> "$FAKE_LOG"
+case "$*" in
+  "api repos/o/r/releases/tags/"*)
+    if grep -q "^release create" "$FAKE_LOG"; then echo 42; exit 0; fi
+    case "$FAKE_LOOKUP" in
+      ok) echo 42 ;;
+      404) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+      *) echo "gh: Server Error (HTTP 502)" >&2; exit 1 ;;
+    esac ;;
+  "api --paginate repos/o/r/releases/42/assets"*) cat "$FAKE_ASSETS" ;;
+esac
+exit 0
+"""
+
+
+@pytest.fixture()
+def env(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    gh = bin_dir / "gh"
+    gh.write_text(FAKE_GH)
+    gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
+    out = tmp_path / "out"
+    out.mkdir()
+    for name in ("manifest.json", "valhalla-32_-118.tar"):
+        (out / name).write_text("x")
+    assets = tmp_path / "assets.txt"
+    assets.write_text("1 manifest.json\n2 valhalla-32_-118.tar\n3 valhalla-40_-124.tar\n")
+    log = tmp_path / "gh.log"
+    e = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", GITHUB_REPOSITORY="o/r",
+             FAKE_LOG=str(log), FAKE_ASSETS=str(assets), FAKE_LOOKUP="ok")
+    return e, out, log
+
+
+def run(e, out, **extra):
+    return subprocess.run(["bash", SCRIPT, "offline-data-2026-12", str(out), "notes"],
+                          env=dict(e, **extra), capture_output=True, text=True)
+
+
+def calls(log):
+    return log.read_text().splitlines() if log.exists() else []
+
+
+def test_existing_release_uploads_and_deletes_stale_assets(env):
+    e, out, log = env
+    r = run(e, out)
+    assert r.returncode == 0, r.stderr
+    c = calls(log)
+    assert not any(x.startswith("release create") for x in c)
+    upload = next(i for i, x in enumerate(c) if x.startswith("release upload offline-data-2026-12"))
+    assert "--clobber" in c[upload] and f"{out}/manifest.json" in c[upload]
+    deletes = [i for i, x in enumerate(c) if x.startswith("api -X DELETE")]
+    assert [c[i] for i in deletes] == ["api -X DELETE repos/o/r/releases/assets/3"]
+    assert deletes[0] > upload  # current files are in place before stale ones go
+
+
+def test_missing_release_is_created(env):
+    e, out, log = env
+    r = run(e, out, FAKE_LOOKUP="404")
+    assert r.returncode == 0, r.stderr
+    c = calls(log)
+    assert any(x.startswith("release create offline-data-2026-12") for x in c)
+
+
+def test_lookup_error_fails_without_creating(env):
+    e, out, log = env
+    r = run(e, out, FAKE_LOOKUP="500")
+    assert r.returncode != 0
+    c = calls(log)
+    assert not any(x.startswith("release create") or x.startswith("release upload") for x in c)
+    assert "HTTP 502" in r.stderr
