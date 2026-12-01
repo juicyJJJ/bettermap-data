@@ -24,8 +24,16 @@ jobs:
       - name: Download US extract
         working-directory: /mnt/work
         run: |
+          # Resumes after stalls (no data for 60 s) or refused connections; logs progress.
+          fetch() { out=$1; url=$2
+            for i in $(seq 1 40); do
+              curl -fL -C - --connect-timeout 30 --speed-limit 50000 --speed-time 60 \
+                -sS -o "$out" "$url" && return 0
+              echo "attempt $i stopped (exit $?) at $(du -h "$out" 2>/dev/null | cut -f1); retrying in 20 s"
+              sleep 20
+            done; return 1; }
           start=$(date +%s)
-          curl -fsSL --retry 5 -o us.osm.pbf https://download.geofabrik.de/north-america/us-latest.osm.pbf
+          fetch us.osm.pbf https://download.geofabrik.de/north-america/us-latest.osm.pbf
           ls -l us.osm.pbf; echo "download_seconds=$(( $(date +%s) - start ))"
           df -h /mnt
       - name: Valhalla tiles
@@ -87,7 +95,20 @@ jobs:
           java-version: '21'
       - name: Download US extract
         working-directory: /mnt/work
-        run: curl -fsSL --retry 5 -o us.osm.pbf https://download.geofabrik.de/north-america/us-latest.osm.pbf
+        run: |
+          # When both jobs run, wait so the two downloads do not overlap (Geofabrik refuses some).
+          if [ "${{ inputs.part }}" = both ]; then sleep 1200; fi
+          # Resumes after stalls (no data for 60 s) or refused connections; logs progress.
+          fetch() { out=$1; url=$2
+            for i in $(seq 1 40); do
+              curl -fL -C - --connect-timeout 30 --speed-limit 50000 --speed-time 60 \
+                -sS -o "$out" "$url" && return 0
+              echo "attempt $i stopped (exit $?) at $(du -h "$out" 2>/dev/null | cut -f1); retrying in 20 s"
+              sleep 20
+            done; return 1; }
+          start=$(date +%s)
+          fetch us.osm.pbf https://download.geofabrik.de/north-america/us-latest.osm.pbf
+          ls -l us.osm.pbf; echo "download_seconds=$(( $(date +%s) - start ))"
       - name: Planetiler
         working-directory: /mnt/work
         run: |
