@@ -5,12 +5,34 @@ on:
   workflow_dispatch:
     inputs:
       part:
-        description: Which part to measure (valhalla, planetiler or both)
+        description: Which part to measure (valhalla, planetiler, both or probe)
         default: both
         required: true
 permissions:
   contents: read
 jobs:
+  probe:
+    # Measures download speed from each candidate source for 60 s each.
+    if: inputs.part == 'probe'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Download speed per source
+        run: |
+          s3=$(curl -fsS 'https://osm-planet-us-west-2.s3.amazonaws.com/?list-type=2&prefix=planet/pbf/' \
+            | grep -o '<Key>[^<]*\.osm\.pbf</Key>' | sed 's/<[^>]*>//g' | sort | tail -1 || true)
+          echo "latest AWS planet key: $s3"
+          for url in \
+            https://download.geofabrik.de/north-america/us-latest.osm.pbf \
+            https://download.geofabrik.de/north-america/us/california-latest.osm.pbf \
+            https://planet.openstreetmap.org/pbf/planet-latest.osm.pbf \
+            https://ftp.osuosl.org/pub/openstreetmap/pbf/planet-latest.osm.pbf \
+            "https://osm-planet-us-west-2.s3.amazonaws.com/$s3" \
+            https://download.openstreetmap.fr/extracts/north-america/us/california.osm.pbf; do
+            r=$(curl -sL -o /dev/null --max-time 60 -w '%{http_code} %{speed_download} %{size_download}' "$url" || true)
+            set -- $r
+            echo "$url -> http $1, $(( ${2%.*} / 1000000 )) MB/s, $(( ${3%.*} / 1000000 )) MB in 60 s"
+          done
   valhalla:
     if: inputs.part == 'valhalla' || inputs.part == 'both'
     runs-on: ubuntu-latest
