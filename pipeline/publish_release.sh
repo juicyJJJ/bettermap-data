@@ -22,24 +22,33 @@ err="$(mktemp)"
 assets="$(mktemp)"
 trap 'rm -f "$err" "$assets"' EXIT
 
-# Only a 404 means "no such release"; any other failure stops the job instead of
-# trying to create a release that may already exist.
-if gh api "repos/$REPO/releases/tags/$TAG" --jq .id >/dev/null 2>"$err"; then
-  echo "release $TAG exists"
-elif grep -q "HTTP 404" "$err"; then
-  draft=()
-  [ "${DRAFT:-}" = true ] && draft=(--draft)
-  gh release create "$TAG" --title "$TAG" --notes "$NOTES" "${draft[@]}"
-else
+# Prints the release's id, or nothing when there is no such release. A draft has
+# no tag yet, so releases/tags/<tag> doesn't find it; drafts are looked up in the
+# release list. Only a 404 means "no such release"; any other failure returns 1
+# so the job stops instead of creating a release that may already exist.
+release_id() {
+  gh api "repos/$REPO/releases/tags/$TAG" --jq .id 2>"$err" && return 0
+  grep -q "HTTP 404" "$err" || return 1
+  gh api "repos/$REPO/releases?per_page=100" \
+    --jq ".[] | select(.draft and .tag_name == \"$TAG\") | .id" 2>"$err" | head -1
+}
+if ! RELEASE_ID="$(release_id)"; then
   cat "$err" >&2
   echo "::error::could not look up release $TAG"
   exit 1
+fi
+if [ -n "$RELEASE_ID" ]; then
+  echo "release $TAG exists"
+else
+  draft=()
+  [ "${DRAFT:-}" = true ] && draft=(--draft)
+  gh release create "$TAG" --title "$TAG" --notes "$NOTES" "${draft[@]}"
+  RELEASE_ID="$(release_id)" && [ -n "$RELEASE_ID" ] || { cat "$err" >&2; echo "::error::release $TAG not found after creating it"; exit 1; }
 fi
 
 RETRY_WAIT="${RETRY_WAIT:-60}"
 gh release upload "$TAG" "$OUT"/* --clobber || echo "::warning::upload to $TAG stopped; sending the missing files again"
 
-RELEASE_ID="$(gh api "repos/$REPO/releases/tags/$TAG" --jq .id)"
 list_assets() {
   gh api --paginate "repos/$REPO/releases/$RELEASE_ID/assets" --jq '.[] | "\(.id) \(.name) \(.size)"' > "$assets"
 }

@@ -12,12 +12,16 @@ FAKE_GH = r"""#!/usr/bin/env bash
 echo "$*" >> "$FAKE_LOG"
 case "$*" in
   "api repos/o/r/releases/tags/"*)
-    if grep -q "^release create" "$FAKE_LOG"; then echo 42; exit 0; fi
+    # A draft has no tag, so it is not found here (only in the release list).
+    if grep "^release create" "$FAKE_LOG" | grep -vq -- "--draft"; then echo 42; exit 0; fi
     case "$FAKE_LOOKUP" in
       ok) echo 42 ;;
       404) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
       *) echo "gh: Server Error (HTTP 502)" >&2; exit 1 ;;
     esac ;;
+  "api repos/o/r/releases?per_page=100 "*)
+    # FAKE_DRAFT: a draft of this tag already exists.
+    if [ -n "$FAKE_DRAFT" ] || grep -q -- "^release create.*--draft" "$FAKE_LOG"; then echo 42; fi ;;
   "api --paginate repos/o/r/releases/42/assets"*) cat "$FAKE_ASSETS" ;;
   "release upload "*)
     # FAKE_UPLOAD_FAIL: the first upload fails having stored nothing.
@@ -121,3 +125,19 @@ def test_draft_creates_a_draft_release(env):
     assert r.returncode == 0, r.stderr
     (create,) = [x for x in calls(log) if x.startswith("release create")]
     assert create.endswith("--draft")
+
+
+def test_draft_creates_a_draft_release_and_finds_it_untagged(env):
+    e, out, log = env
+    r = run(e, out, FAKE_LOOKUP="404", DRAFT="true")
+    assert r.returncode == 0, r.stderr
+    assert any(x.startswith("api --paginate repos/o/r/releases/42/assets") for x in calls(log))
+
+
+def test_existing_draft_is_reused(env):
+    e, out, log = env
+    r = run(e, out, FAKE_LOOKUP="404", FAKE_DRAFT="1", DRAFT="true")
+    assert r.returncode == 0, r.stderr
+    c = calls(log)
+    assert not any(x.startswith("release create") for x in c)
+    assert any(x.startswith("release upload offline-data-2026-12") for x in c)
